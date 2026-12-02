@@ -1,0 +1,2 @@
+# Spinning disks: BFQ keeps the desktop responsive under disk load, larger read-ahead helps app start
+ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq", ATTR{queue/read_ahead_kb}="512"

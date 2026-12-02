@@ -1,0 +1,15 @@
+#!/bin/sh
+# Best-effort: rebrand the Calamares installer from Debian to Virtual OS. Never fails the build.
+B=/etc/calamares/branding
+[ -d "$B/debian" ] || B=/usr/share/calamares/branding
+[ -d "$B/debian" ] || { echo "calamares debian branding not found, skipping"; exit 0; }
+rm -rf "$B/virtualos"; cp -r "$B/debian" "$B/virtualos"
+D="$B/virtualos/branding.desc"
+sed -i -E 's/^(componentName:).*/\1  virtualos/' "$D"
+sed -i -E 's/^(\s*(productName|shortProductName|bootloaderEntryName|versionedName|shortVersionedName):\s*).*/\1"Virtual OS"/' "$D"
+for img in $(ls "$B/virtualos" | grep -Ei '(logo|icon)\.(png|svg)$'); do
+    cp /usr/share/virtualos/logo-512.png "$B/virtualos/${img%.*}.png" 2>/dev/null || true
+done
+S=/etc/calamares/settings.conf
+[ -f "$S" ] && sed -i -E 's/^(branding:).*/\1 virtualos/' "$S"
+exit 0

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Replace XFCE default fallback wallpapers so the mouse wallpaper never flashes at login.
+IMG="/usr/share/backgrounds/virtualos/default.svg"
+[ -f "$IMG" ] || exit 0
+for f in /usr/share/backgrounds/xfce/xfce-shapes.svg /usr/share/backgrounds/xfce/xfce-verticals.png /usr/share/backgrounds/xfce/xfce-teal.jpg; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+        rm -f "$f"
+        ln -s "$IMG" "$f"
+    fi
+done
+exit 0

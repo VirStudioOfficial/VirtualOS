@@ -1,0 +1,13 @@
+#!/bin/sh
+# Hide clutter apps from menus (system-wide, so also applies to installed system and every user)
+LIST=/usr/share/virtualos/hidden-apps.list
+[ -f "$LIST" ] || exit 0
+while read -r f; do
+    [ -n "$f" ] || continue
+    for d in /usr/share/applications; do
+        [ -f "$d/$f" ] || continue
+        grep -q '^NoDisplay=' "$d/$f" && sed -i 's/^NoDisplay=.*/NoDisplay=true/' "$d/$f" \
+            || sed -i '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$d/$f"
+    done
+done < "$LIST"
+exit 0

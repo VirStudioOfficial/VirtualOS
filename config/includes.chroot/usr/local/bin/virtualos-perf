@@ -1,0 +1,9 @@
+#!/bin/sh
+# Usage: virtualos-perf lite|full|auto
+case "$1" in
+  lite|full) mkdir -p "$HOME/.config/virtualos"; echo "$1" > "$HOME/.config/virtualos/perf-mode";;
+  auto) rm -f "$HOME/.config/virtualos/perf-mode";;
+  *) echo "usage: virtualos-perf lite|full|auto  (current: $(cat "$HOME/.config/virtualos/perf-mode" 2>/dev/null || echo auto))"; exit 1;;
+esac
+/usr/local/bin/virtualos-picom
+echo "Performance mode: $1"

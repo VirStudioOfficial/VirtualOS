@@ -1,0 +1,6 @@
+#!/bin/sh
+# GNOME Software's background service costs ~150-250 MB RAM at every login; the store still opens on demand.
+rm -f /etc/xdg/autostart/gnome-software-service.desktop
+systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
+systemctl disable man-db.timer e2scrub_all.timer 2>/dev/null || true
+exit 0

@@ -1,0 +1,1151 @@
+#!/usr/bin/env python3
+"""Virtual OS Task Manager — Windows 11-style Task Manager for XFCE / Debian."""
+
+import collections
+import os
+import pwd
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk, Pango
+
+
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
+NUM_CORES = os.cpu_count() or 1
+
+CSS = b"""
+window.virtualos-tm {
+    background-color: @theme_bg_color;
+}
+.vtm-sidebar {
+    background-color: alpha(@theme_fg_color, 0.03);
+    border-right: 1px solid alpha(@theme_fg_color, 0.08);
+}
+.vtm-nav-row {
+    border-radius: 8px;
+    margin: 2px 8px;
+    padding: 8px 12px;
+}
+.vtm-nav-row:selected {
+    background-color: alpha(@theme_selected_bg_color, 0.16);
+    color: @theme_fg_color;
+}
+.vtm-nav-indicator {
+    background-color: @theme_selected_bg_color;
+    border-radius: 2px;
+    min-width: 3px;
+    min-height: 18px;
+}
+.vtm-header-bar {
+    border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+    padding: 10px 16px;
+}
+.vtm-page-title {
+    font-size: 20px;
+    font-weight: 700;
+}
+.vtm-card {
+    background-color: @theme_base_color;
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    border-radius: 10px;
+    padding: 12px 16px;
+}
+.vtm-perf-tile {
+    background-color: @theme_base_color;
+    border: 1px solid alpha(@theme_fg_color, 0.10);
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+.vtm-perf-tile-active {
+    background-color: alpha(@theme_selected_bg_color, 0.14);
+    border: 1px solid @theme_selected_bg_color;
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+.vtm-subtitle {
+    font-size: 12px;
+    opacity: 0.70;
+}
+.vtm-stat-label {
+    font-size: 11px;
+    opacity: 0.65;
+}
+.vtm-stat-value {
+    font-size: 15px;
+    font-weight: 700;
+}
+.vtm-pill-btn {
+    border-radius: 6px;
+    padding: 5px 12px;
+}
+.vtm-search {
+    border-radius: 8px;
+    min-width: 260px;
+}
+treeview.vtm-tree {
+    background-color: @theme_base_color;
+}
+treeview.vtm-tree header button {
+    font-weight: 600;
+    padding: 6px 8px;
+}
+"""
+
+
+def fmt_bytes(n: float, unit: str = "MB") -> str:
+    if n < 0:
+        n = 0
+    if unit == "GB":
+        return f"{n / (1024 ** 3):.1f} GB"
+    return f"{n / (1024 ** 2):.1f} MB"
+
+
+def clean_process_name(comm: str, cmdline: str) -> str:
+    if not cmdline:
+        return comm
+    parts = cmdline.split("\x00")
+    exe = os.path.basename(parts[0]) if parts[0] else comm
+    if exe == "wrapper-2.0" and len(parts) > 1:
+        for p in parts[1:]:
+            if p.endswith(".so") or "lib" in p:
+                base = os.path.basename(p).replace("lib", "", 1).replace(".so", "")
+                return f"Panel: {base}"
+    if exe in ("python3", "python", "node", "bash", "sh") and len(parts) > 1:
+        for p in parts[1:]:
+            if p and not p.startswith("-"):
+                script = os.path.basename(p)
+                if script:
+                    return script
+    return exe or comm
+
+
+def read_meminfo() -> dict:
+    info = {}
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                num = v.strip().split()[0]
+                if num.isdigit():
+                    info[k] = int(num) * 1024
+    except OSError:
+        pass
+    total = info.get("MemTotal", 0)
+    avail = info.get("MemAvailable", info.get("MemFree", 0))
+    used = max(0, total - avail)
+    cached = info.get("Cached", 0) + info.get("Buffers", 0) + info.get("SReclaimable", 0)
+    swap_total = info.get("SwapTotal", 0)
+    swap_free = info.get("SwapFree", 0)
+    swap_used = max(0, swap_total - swap_free)
+    return {
+        "total": total,
+        "available": avail,
+        "used": used,
+        "cached": cached,
+        "swap_total": swap_total,
+        "swap_used": swap_used,
+        "pct": (used / total * 100.0) if total > 0 else 0.0,
+    }
+
+
+def read_total_cpu_jiffies() -> tuple:
+    try:
+        with open("/proc/stat", "r", encoding="utf-8", errors="ignore") as f:
+            line = f.readline()
+        parts = line.split()
+        if parts and parts[0] == "cpu":
+            vals = [int(x) for x in parts[1:]]
+            total = sum(vals)
+            idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+            return total, idle
+    except OSError:
+        pass
+    return 0, 0
+
+
+def read_disk_bytes() -> tuple:
+    r_bytes = 0
+    w_bytes = 0
+    try:
+        with open("/proc/diskstats", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 14:
+                    continue
+                dev = parts[2]
+                if dev.startswith("loop") or dev.startswith("ram") or dev.startswith("dm-"):
+                    continue
+                if any(c.isdigit() for c in dev) and not dev.startswith("nvme"):
+                    continue
+                if dev.startswith("nvme") and "p" in dev.split("n", 1)[-1]:
+                    continue
+                r_bytes += int(parts[5]) * 512
+                w_bytes += int(parts[9]) * 512
+    except OSError:
+        pass
+    return r_bytes, w_bytes
+
+
+def read_net_bytes() -> tuple:
+    rx = 0
+    tx = 0
+    try:
+        with open("/proc/net/dev", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f.readlines()[2:]:
+                if ":" not in line:
+                    continue
+                iface, data = line.split(":", 1)
+                iface = iface.strip()
+                if iface == "lo":
+                    continue
+                cols = data.split()
+                if len(cols) >= 9:
+                    rx += int(cols[0])
+                    tx += int(cols[8])
+    except OSError:
+        pass
+    return rx, tx
+
+
+def read_process_memory(pid: int, mode: str = "private") -> int:
+    if mode == "pss":
+        try:
+            with open(f"/proc/{pid}/smaps_rollup", "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith("Pss:"):
+                        return int(line.split()[1]) * 1024
+        except (OSError, ValueError):
+            pass
+
+    try:
+        with open(f"/proc/{pid}/statm", "r", encoding="utf-8", errors="ignore") as f:
+            parts = f.read().split()
+        if len(parts) >= 3:
+            resident = int(parts[1]) * PAGE_SIZE
+            if mode == "rss":
+                return resident
+            shared = int(parts[2]) * PAGE_SIZE
+            return max(0, resident - shared)
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def read_all_processes(mem_mode: str = "private", cmd_cache: dict = None) -> tuple:
+    if cmd_cache is None:
+        cmd_cache = {}
+    procs = []
+    thread_count = 0
+    uid_cache = {}
+    status_map = {
+        "R": "Running",
+        "S": "",
+        "I": "",
+        "D": "Disk sleep",
+        "T": "Suspended",
+        "t": "Tracing",
+        "Z": "Zombie",
+    }
+
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="ignore") as f:
+                stat_raw = f.read()
+            lp = stat_raw.find("(")
+            rp = stat_raw.rfind(")")
+            if lp == -1 or rp == -1:
+                continue
+            comm = stat_raw[lp + 1 : rp]
+            rest = stat_raw[rp + 2 :].split()
+            state = rest[0]
+            utime = int(rest[11])
+            stime = int(rest[12])
+            threads = int(rest[17])
+            starttime = rest[19]
+            thread_count += threads
+
+            cache_key = (pid, starttime)
+            cached = cmd_cache.get(cache_key)
+            if cached is None:
+                cmdline = ""
+                try:
+                    with open(f"/proc/{pid}/cmdline", "r", encoding="utf-8", errors="ignore") as f:
+                        cmdline = f.read()
+                except OSError:
+                    pass
+                name = clean_process_name(comm, cmdline)
+                clean_cmd = cmdline.replace("\x00", " ").strip() or comm
+                uid = entry.stat().st_uid
+                if uid not in uid_cache:
+                    try:
+                        uid_cache[uid] = pwd.getpwuid(uid).pw_name
+                    except KeyError:
+                        uid_cache[uid] = str(uid)
+                user = uid_cache[uid]
+                cmd_cache[cache_key] = (name, clean_cmd, user)
+            else:
+                name, clean_cmd, user = cached
+
+            mem_bytes = read_process_memory(pid, mem_mode)
+
+            io_bytes = -1
+            try:
+                with open(f"/proc/{pid}/io", "r", encoding="utf-8", errors="ignore") as f:
+                    io_sum = 0
+                    for line in f:
+                        if line.startswith("read_bytes:") or line.startswith("write_bytes:"):
+                            io_sum += int(line.split()[1])
+                    io_bytes = io_sum
+            except OSError:
+                pass
+
+            procs.append({
+                "pid": pid,
+                "name": name,
+                "cmdline": clean_cmd,
+                "state": status_map.get(state, state),
+                "cpu_ticks": utime + stime,
+                "mem_bytes": mem_bytes,
+                "io_bytes": io_bytes,
+                "user": user,
+                "threads": threads,
+            })
+        except (OSError, ValueError, IndexError):
+            continue
+    return procs, thread_count
+
+
+class SparklineArea(Gtk.DrawingArea):
+    def __init__(self, color_hex: str = "#0078D4", max_points: int = 60, height: int = 160):
+        super().__init__()
+        self.color_hex = color_hex
+        self.values = collections.deque([0.0] * max_points, maxlen=max_points)
+        self.set_size_request(-1, height)
+        self.connect("draw", self._on_draw)
+
+    def push(self, val: float, redraw: bool = True):
+        self.values.append(max(0.0, min(100.0, val)))
+        if redraw:
+            self.queue_draw()
+
+    def _on_draw(self, widget, cr):
+        w = widget.get_allocated_width()
+        h = widget.get_allocated_height()
+        if w <= 2 or h <= 2:
+            return
+
+        rgba = Gdk.RGBA()
+        rgba.parse(self.color_hex)
+
+        cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 0.14)
+        cr.set_line_width(1.0)
+        for i in range(1, 4):
+            y = h * i / 4.0
+            cr.move_to(0, y)
+            cr.line_to(w, y)
+            cr.stroke()
+        for i in range(1, 6):
+            x = w * i / 6.0
+            cr.move_to(x, 0)
+            cr.line_to(x, h)
+            cr.stroke()
+
+        cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 0.35)
+        cr.rectangle(0.5, 0.5, w - 1, h - 1)
+        cr.stroke()
+
+        pts = list(self.values)
+        n = len(pts)
+        if n < 2:
+            return
+
+        step = w / (n - 1)
+        cr.move_to(0, h)
+        for i, v in enumerate(pts):
+            x = i * step
+            y = h - (v / 100.0) * (h - 4) - 2
+            cr.line_to(x, y)
+        cr.line_to(w, h)
+        cr.close_path()
+        cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 0.18)
+        cr.fill()
+
+        cr.set_source_rgba(rgba.red, rgba.green, rgba.blue, 0.95)
+        cr.set_line_width(1.8)
+        for i, v in enumerate(pts):
+            x = i * step
+            y = h - (v / 100.0) * (h - 4) - 2
+            if i == 0:
+                cr.move_to(x, y)
+            else:
+                cr.line_to(x, y)
+        cr.stroke()
+
+
+class VirtualOSTaskManager(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Task Manager")
+        self.set_default_size(1020, 660)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.get_style_context().add_class("virtualos-tm")
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        self.mem_mode = "private"
+        self.search_text = ""
+        self.sort_col_idx = 6  # mem_bytes
+        self.sort_desc = True
+        self.selected_pid = None
+        self.selected_perf = "cpu"
+        self.current_page = "processes"
+        self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._cmd_cache = {}
+        self._col_map = {}
+
+        self.prev_total_ticks, self.prev_idle_ticks = read_total_cpu_jiffies()
+        self.prev_proc_ticks = {}
+        self.prev_proc_io = {}
+        self.prev_disk = read_disk_bytes()
+        self.prev_net = read_net_bytes()
+        self.prev_time = time.monotonic()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.add(root)
+
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        sidebar.set_size_request(210, -1)
+        sidebar.get_style_context().add_class("vtm-sidebar")
+        root.pack_start(sidebar, False, False, 0)
+
+        brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        brand.set_margin_top(14)
+        brand.set_margin_bottom(10)
+        brand.set_margin_start(16)
+        brand.set_margin_end(12)
+        icon = Gtk.Image.new_from_icon_name("utilities-system-monitor-symbolic", Gtk.IconSize.LARGE_TOOLBAR)
+        brand.pack_start(icon, False, False, 0)
+        title_lbl = Gtk.Label(label="Task Manager")
+        title_lbl.set_markup("<b>Task Manager</b>")
+        brand.pack_start(title_lbl, False, False, 0)
+        sidebar.pack_start(brand, False, False, 0)
+
+        self.nav_list = Gtk.ListBox()
+        self.nav_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.nav_list.connect("row-selected", self._on_nav_selected)
+        sidebar.pack_start(self.nav_list, True, True, 0)
+
+        self.nav_indicators = {}
+        nav_items = [
+            ("processes", "Processes", "view-list-symbolic"),
+            ("performance", "Performance", "utilities-system-monitor-symbolic"),
+            ("startup", "Startup apps", "system-run-symbolic"),
+            ("services", "Services", "preferences-system-symbolic"),
+        ]
+        for key, label, ic in nav_items:
+            row = Gtk.ListBoxRow()
+            row.key = key
+            row.get_style_context().add_class("vtm-nav-row")
+            hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            ind = Gtk.Box()
+            ind.get_style_context().add_class("vtm-nav-indicator")
+            ind.set_no_show_all(True)
+            self.nav_indicators[key] = ind
+            hb.pack_start(ind, False, False, 0)
+            hb.pack_start(Gtk.Image.new_from_icon_name(ic, Gtk.IconSize.MENU), False, False, 0)
+            lbl = Gtk.Label(label=label, xalign=0)
+            hb.pack_start(lbl, True, True, 0)
+            row.add(hb)
+            self.nav_list.add(row)
+
+        mem_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        mem_box.set_margin_start(14)
+        mem_box.set_margin_end(14)
+        mem_box.set_margin_bottom(14)
+        m_lbl = Gtk.Label(label="Memory Metric", xalign=0)
+        m_lbl.get_style_context().add_class("vtm-stat-label")
+        mem_box.pack_start(m_lbl, False, False, 0)
+        self.mem_combo = Gtk.ComboBoxText()
+        self.mem_combo.append("private", "Private (Windows-style)")
+        self.mem_combo.append("pss", "PSS (Proportional)")
+        self.mem_combo.append("rss", "RSS (Shared included)")
+        self.mem_combo.set_active_id("private")
+        self.mem_combo.connect("changed", self._on_mem_mode_changed)
+        mem_box.pack_start(self.mem_combo, False, False, 0)
+        sidebar.pack_end(mem_box, False, False, 0)
+
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.pack_start(right, True, True, 0)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        header.get_style_context().add_class("vtm-header-bar")
+        self.page_title_lbl = Gtk.Label(label="Processes", xalign=0)
+        self.page_title_lbl.get_style_context().add_class("vtm-page-title")
+        header.pack_start(self.page_title_lbl, False, False, 0)
+
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text("Type a name, command, or PID to search")
+        self.search_entry.get_style_context().add_class("vtm-search")
+        self.search_entry.connect("search-changed", self._on_search_changed)
+        header.pack_start(self.search_entry, True, False, 12)
+
+        run_btn = Gtk.Button(label="Run new task")
+        run_btn.get_style_context().add_class("vtm-pill-btn")
+        run_btn.connect("clicked", self._on_run_new_task)
+        header.pack_end(run_btn, False, False, 0)
+
+        self.end_btn = Gtk.Button(label="End task")
+        self.end_btn.get_style_context().add_class("vtm-pill-btn")
+        self.end_btn.set_sensitive(False)
+        self.end_btn.connect("clicked", self._on_end_task)
+        header.pack_end(self.end_btn, False, False, 0)
+
+        right.pack_start(header, False, False, 0)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        right.pack_start(self.stack, True, True, 0)
+
+        self.stack.add_named(self._build_processes_page(), "processes")
+        self.stack.add_named(self._build_performance_page(), "performance")
+        self.stack.add_named(self._build_startup_page(), "startup")
+        self.stack.add_named(self._build_services_page(), "services")
+
+        self.nav_list.select_row(self.nav_list.get_row_at_index(0))
+        self.connect("destroy", self._on_destroy)
+        self.show_all()
+
+        self._worker = threading.Thread(target=self._poll_loop, daemon=True)
+        self._worker.start()
+
+    def _on_destroy(self, *_args):
+        self._stop_event.set()
+        self._wake_event.set()
+        Gtk.main_quit()
+
+    def _on_nav_selected(self, listbox, row):
+        if not row:
+            return
+        self.current_page = row.key
+        for k, ind in self.nav_indicators.items():
+            ind.set_visible(k == row.key)
+        titles = {
+            "processes": "Processes",
+            "performance": "Performance",
+            "startup": "Startup apps",
+            "services": "Services",
+        }
+        self.page_title_lbl.set_text(titles.get(row.key, "Task Manager"))
+        self.search_entry.set_visible(row.key == "processes")
+        self.end_btn.set_visible(row.key == "processes")
+        self.stack.set_visible_child_name(row.key)
+        if row.key == "startup":
+            self._load_startup_apps()
+        elif row.key == "services":
+            self._load_services()
+        elif row.key in ("processes", "performance"):
+            self._wake_event.set()
+
+    def _on_mem_mode_changed(self, combo):
+        self.mem_mode = combo.get_active_id() or "private"
+        self._wake_event.set()
+
+    def _on_search_changed(self, entry):
+        self.search_text = entry.get_text().strip().lower()
+        self._wake_event.set()
+
+    # ---------- PROCESSES PAGE ----------
+    def _build_processes_page(self):
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        vbox.set_margin_start(12)
+        vbox.set_margin_end(12)
+        vbox.set_margin_top(8)
+        vbox.set_margin_bottom(10)
+
+        strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        strip.get_style_context().add_class("vtm-card")
+        self.sum_cpu_lbl = Gtk.Label(label="CPU: 0%", xalign=0)
+        self.sum_mem_lbl = Gtk.Label(label="Memory: 0% (0 / 0 GB)", xalign=0)
+        self.sum_disk_lbl = Gtk.Label(label="Disk: 0.0 MB/s", xalign=0)
+        self.sum_net_lbl = Gtk.Label(label="Network: 0.0 Mbps", xalign=0)
+        for lbl in (self.sum_cpu_lbl, self.sum_mem_lbl, self.sum_disk_lbl, self.sum_net_lbl):
+            lbl.set_markup(f"<b>{lbl.get_text()}</b>")
+            strip.pack_start(lbl, True, True, 0)
+        vbox.pack_start(strip, False, False, 0)
+
+        # Direct ListStore (no TreeModelFilter/TreeModelSort overhead!)
+        self.proc_store = Gtk.ListStore(
+            int, str, str, str, float, str, int, str, float, str, str, str, str
+        )
+
+        self.tree = Gtk.TreeView(model=self.proc_store)
+        self.tree.get_style_context().add_class("vtm-tree")
+        self.tree.set_enable_search(False)
+        self.tree.set_fixed_height_mode(True)
+        self.tree.set_tooltip_column(10)
+        self.tree.get_selection().connect("changed", self._on_proc_selection_changed)
+        self.tree.connect("button-press-event", self._on_proc_button_press)
+
+        def add_col(title, text_col, sort_key_col, align=0.0, min_w=80, bg_col=None, expand=False):
+            r = Gtk.CellRendererText()
+            r.set_property("xalign", align)
+            if expand:
+                r.set_property("ellipsize", Pango.EllipsizeMode.END)
+            col = Gtk.TreeViewColumn(title, r, text=text_col)
+            if bg_col is not None:
+                col.add_attribute(r, "cell-background", bg_col)
+            col.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            col.set_fixed_width(min_w)
+            col.set_clickable(True)
+            col.set_resizable(True)
+            col.set_expand(expand)
+            col.connect("clicked", self._on_col_clicked, sort_key_col)
+            self._col_map[sort_key_col] = col
+            self.tree.append_column(col)
+
+        add_col("Name", 1, 1, 0.0, 260, expand=True)
+        add_col("PID", 0, 0, 1.0, 75)
+        add_col("Status", 2, 2, 0.0, 90)
+        add_col("CPU", 3, 4, 1.0, 80, bg_col=11)
+        add_col("Memory", 5, 6, 1.0, 105, bg_col=12)
+        add_col("Disk", 7, 8, 1.0, 95)
+        add_col("User", 9, 9, 0.0, 95)
+
+        self._update_sort_indicators()
+
+        self.proc_sw = Gtk.ScrolledWindow()
+        self.proc_sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.proc_sw.add(self.tree)
+        vbox.pack_start(self.proc_sw, True, True, 0)
+        return vbox
+
+    def _on_col_clicked(self, _col, sort_key_col):
+        if self.sort_col_idx == sort_key_col:
+            self.sort_desc = not self.sort_desc
+        else:
+            self.sort_col_idx = sort_key_col
+            self.sort_desc = sort_key_col in (0, 4, 6, 8)
+        self._update_sort_indicators()
+        self._wake_event.set()
+
+    def _update_sort_indicators(self):
+        order = Gtk.SortType.DESCENDING if self.sort_desc else Gtk.SortType.ASCENDING
+        for k, col in self._col_map.items():
+            if k == self.sort_col_idx:
+                col.set_sort_indicator(True)
+                col.set_sort_order(order)
+            else:
+                col.set_sort_indicator(False)
+
+    def _on_proc_selection_changed(self, sel):
+        model, it = sel.get_selected()
+        if it is not None and model is not None:
+            self.selected_pid = model.get_value(it, 0)
+            self.end_btn.set_sensitive(True)
+        else:
+            self.end_btn.set_sensitive(False)
+
+    def _get_selected_pid_name(self):
+        model, it = self.tree.get_selection().get_selected()
+        if not it or model is None:
+            return None, None
+        return model.get_value(it, 0), model.get_value(it, 1)
+
+    def _on_end_task(self, _btn):
+        pid, name = self._get_selected_pid_name()
+        if pid is None:
+            return
+        self._kill_pid(pid, name, signal.SIGTERM)
+
+    def _kill_pid(self, pid: int, name: str, sig: int):
+        try:
+            os.kill(pid, sig)
+        except PermissionError:
+            dlg = Gtk.MessageDialog(
+                transient_for=self,
+                flags=0,
+                message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.OK,
+                text=f"Permission denied ending '{name}' (PID {pid}).",
+            )
+            dlg.format_secondary_text("This process is owned by another user or root.")
+            dlg.run()
+            dlg.destroy()
+        except ProcessLookupError:
+            pass
+        self._wake_event.set()
+
+    def _on_proc_button_press(self, tree, event):
+        if event.button != 3:
+            return False
+        path_info = tree.get_path_at_pos(int(event.x), int(event.y))
+        if not path_info:
+            return False
+        tree.get_selection().select_path(path_info[0])
+        pid, name = self._get_selected_pid_name()
+        if pid is None:
+            return False
+
+        menu = Gtk.Menu()
+        m_end = Gtk.MenuItem(label=f"End task ({name})")
+        m_end.connect("activate", lambda *_: self._kill_pid(pid, name, signal.SIGTERM))
+        m_kill = Gtk.MenuItem(label="Force kill (SIGKILL)")
+        m_kill.connect("activate", lambda *_: self._kill_pid(pid, name, signal.SIGKILL))
+        menu.append(m_end)
+        menu.append(m_kill)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    def _on_run_new_task(self, _btn):
+        dlg = Gtk.Dialog(title="Create new task", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        dlg.set_default_size(380, 120)
+        box = dlg.get_content_area()
+        box.set_spacing(8)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        box.set_margin_top(12)
+        box.set_margin_bottom(8)
+        box.pack_start(Gtk.Label(label="Type the name of a program or command to open:", xalign=0), False, False, 0)
+        entry = Gtk.Entry()
+        entry.set_activates_default(True)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        box.pack_start(entry, False, False, 0)
+        dlg.show_all()
+        resp = dlg.run()
+        cmd = entry.get_text().strip()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK and cmd:
+            try:
+                subprocess.Popen(cmd, shell=True, start_new_session=True)
+            except OSError:
+                pass
+
+    # ---------- PERFORMANCE PAGE ----------
+    def _build_performance_page(self):
+        hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        hbox.set_margin_start(14)
+        hbox.set_margin_end(14)
+        hbox.set_margin_top(12)
+        hbox.set_margin_bottom(14)
+
+        left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        left_col.set_size_request(210, -1)
+        hbox.pack_start(left_col, False, False, 0)
+
+        self.perf_tiles = {}
+        self.perf_tile_sub = {}
+        tile_defs = [
+            ("cpu", "CPU"),
+            ("memory", "Memory"),
+            ("disk", "Disk"),
+            ("network", "Network"),
+        ]
+        for key, title in tile_defs:
+            eb = Gtk.EventBox()
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            card.get_style_context().add_class("vtm-perf-tile-active" if key == "cpu" else "vtm-perf-tile")
+            t_lbl = Gtk.Label(xalign=0)
+            t_lbl.set_markup(f"<b>{title}</b>")
+            s_lbl = Gtk.Label(label="0%", xalign=0)
+            s_lbl.get_style_context().add_class("vtm-subtitle")
+            card.pack_start(t_lbl, False, False, 0)
+            card.pack_start(s_lbl, False, False, 0)
+            eb.add(card)
+            eb.connect("button-press-event", lambda _w, _e, k=key: self._select_perf_tab(k))
+            left_col.pack_start(eb, False, False, 0)
+            self.perf_tiles[key] = card
+            self.perf_tile_sub[key] = s_lbl
+
+        self.perf_stack = Gtk.Stack()
+        hbox.pack_start(self.perf_stack, True, True, 0)
+
+        self.cpu_graph = SparklineArea("#0078D4", height=210)
+        self.cpu_stats = {}
+        self.perf_stack.add_named(
+            self._make_perf_detail("CPU", f"{NUM_CORES} logical cores", self.cpu_graph, [
+                ("utilization", "Utilization"),
+                ("processes", "Processes"),
+                ("threads", "Threads"),
+                ("uptime", "Up time"),
+            ], self.cpu_stats),
+            "cpu",
+        )
+
+        self.mem_graph = SparklineArea("#8764B8", height=210)
+        self.mem_stats = {}
+        self.perf_stack.add_named(
+            self._make_perf_detail("Memory", "Physical RAM (/proc/meminfo)", self.mem_graph, [
+                ("in_use", "In use (MemTotal - MemAvailable)"),
+                ("available", "Available"),
+                ("cached", "Cached & Buffers"),
+                ("swap", "Swap used"),
+            ], self.mem_stats),
+            "memory",
+        )
+
+        self.disk_graph = SparklineArea("#107C10", height=210)
+        self.disk_stats = {}
+        self.perf_stack.add_named(
+            self._make_perf_detail("Disk", "Block I/O", self.disk_graph, [
+                ("read", "Read speed"),
+                ("write", "Write speed"),
+            ], self.disk_stats),
+            "disk",
+        )
+
+        self.net_graph = SparklineArea("#CA5010", height=210)
+        self.net_stats = {}
+        self.perf_stack.add_named(
+            self._make_perf_detail("Network", "Active interfaces", self.net_graph, [
+                ("recv", "Receive"),
+                ("send", "Send"),
+            ], self.net_stats),
+            "network",
+        )
+        return hbox
+
+    def _make_perf_detail(self, title, subtitle, graph, stat_fields, store_dict):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.get_style_context().add_class("vtm-card")
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        t_lbl = Gtk.Label(xalign=0)
+        t_lbl.set_markup(f"<span size='large'><b>{title}</b></span>")
+        s_lbl = Gtk.Label(label=subtitle, xalign=1)
+        s_lbl.get_style_context().add_class("vtm-subtitle")
+        top.pack_start(t_lbl, True, True, 0)
+        top.pack_end(s_lbl, False, False, 0)
+        card.pack_start(top, False, False, 0)
+        card.pack_start(graph, True, True, 0)
+
+        grid = Gtk.Grid(column_spacing=24, row_spacing=10)
+        for idx, (k, label) in enumerate(stat_fields):
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            l_w = Gtk.Label(label=label, xalign=0)
+            l_w.get_style_context().add_class("vtm-stat-label")
+            v_w = Gtk.Label(label="—", xalign=0)
+            v_w.get_style_context().add_class("vtm-stat-value")
+            vb.pack_start(l_w, False, False, 0)
+            vb.pack_start(v_w, False, False, 0)
+            grid.attach(vb, idx % 2, idx // 2, 1, 1)
+            store_dict[k] = v_w
+        card.pack_start(grid, False, False, 0)
+        box.pack_start(card, True, True, 0)
+        return box
+
+    def _select_perf_tab(self, key: str):
+        self.selected_perf = key
+        self.perf_stack.set_visible_child_name(key)
+        for k, card in self.perf_tiles.items():
+            ctx = card.get_style_context()
+            if k == key:
+                ctx.remove_class("vtm-perf-tile")
+                ctx.add_class("vtm-perf-tile-active")
+            else:
+                ctx.remove_class("vtm-perf-tile-active")
+                ctx.add_class("vtm-perf-tile")
+
+    # ---------- STARTUP APPS PAGE ----------
+    def _build_startup_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        box.set_margin_top(10)
+        box.set_margin_bottom(12)
+
+        self.startup_store = Gtk.ListStore(str, str, str, str)
+        tv = Gtk.TreeView(model=self.startup_store)
+        tv.get_style_context().add_class("vtm-tree")
+        for idx, (title, expand) in enumerate([("Name", True), ("Command", True), ("Status", False), ("Path", False)]):
+            r = Gtk.CellRendererText()
+            if expand:
+                r.set_property("ellipsize", Pango.EllipsizeMode.END)
+            col = Gtk.TreeViewColumn(title, r, text=idx)
+            col.set_expand(expand)
+            col.set_resizable(True)
+            tv.append_column(col)
+
+        sw = Gtk.ScrolledWindow()
+        sw.add(tv)
+        box.pack_start(sw, True, True, 0)
+        return box
+
+    def _load_startup_apps(self):
+        self.startup_store.clear()
+        dirs = [
+            Path.home() / ".config/autostart",
+            Path("/etc/xdg/autostart"),
+        ]
+        seen = set()
+        for d in dirs:
+            if not d.is_dir():
+                continue
+            for p in sorted(d.glob("*.desktop")):
+                if p.name in seen:
+                    continue
+                seen.add(p.name)
+                name = p.stem
+                cmd = ""
+                hidden = False
+                try:
+                    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        if line.startswith("Name="):
+                            name = line.split("=", 1)[1].strip()
+                        elif line.startswith("Exec="):
+                            cmd = line.split("=", 1)[1].strip()
+                        elif line.strip() in ("Hidden=true", "X-GNOME-Autostart-enabled=false"):
+                            hidden = True
+                except OSError:
+                    pass
+                self.startup_store.append([name, cmd, "Disabled" if hidden else "Enabled", str(p)])
+
+    # ---------- SERVICES PAGE ----------
+    def _build_services_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        box.set_margin_top(10)
+        box.set_margin_bottom(12)
+
+        self.svc_store = Gtk.ListStore(str, str, str, str)
+        tv = Gtk.TreeView(model=self.svc_store)
+        tv.get_style_context().add_class("vtm-tree")
+        for idx, (title, expand) in enumerate([("Service", False), ("Load", False), ("Status", False), ("Description", True)]):
+            r = Gtk.CellRendererText()
+            if expand:
+                r.set_property("ellipsize", Pango.EllipsizeMode.END)
+            col = Gtk.TreeViewColumn(title, r, text=idx)
+            col.set_expand(expand)
+            col.set_resizable(True)
+            tv.append_column(col)
+
+        sw = Gtk.ScrolledWindow()
+        sw.add(tv)
+        box.pack_start(sw, True, True, 0)
+        return box
+
+    def _load_services(self):
+        self.svc_store.clear()
+        try:
+            out = subprocess.check_output(
+                ["systemctl", "list-units", "--type=service", "--all", "--no-pager", "--no-legend"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            for line in out.splitlines():
+                parts = line.split(None, 4)
+                if len(parts) >= 4:
+                    unit = parts[0].replace(".service", "")
+                    load = parts[1]
+                    sub = parts[3]
+                    desc = parts[4] if len(parts) > 4 else ""
+                    self.svc_store.append([unit, load, sub, desc])
+        except (OSError, subprocess.SubprocessError):
+            self.svc_store.append(["systemd", "—", "unavailable", "Could not query systemd units"])
+
+    # ---------- BACKGROUND POLLING & SINGLE-PASS UI UPDATE ----------
+    def _poll_loop(self):
+        while not self._stop_event.is_set():
+            snap = self._collect_snapshot()
+            GLib.idle_add(self._apply_snapshot, snap)
+            self._wake_event.wait(2.0)
+            self._wake_event.clear()
+
+    def _collect_snapshot(self):
+        now = time.monotonic()
+        dt = max(0.1, now - self.prev_time)
+        self.prev_time = now
+
+        cur_total, cur_idle = read_total_cpu_jiffies()
+        d_total = max(1, cur_total - self.prev_total_ticks)
+        d_idle = max(0, cur_idle - self.prev_idle_ticks)
+        cpu_pct = max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0))
+        self.prev_total_ticks, self.prev_idle_ticks = cur_total, cur_idle
+
+        mem = read_meminfo()
+
+        cur_r, cur_w = read_disk_bytes()
+        r_bps = max(0.0, (cur_r - self.prev_disk[0]) / dt)
+        w_bps = max(0.0, (cur_w - self.prev_disk[1]) / dt)
+        self.prev_disk = (cur_r, cur_w)
+        disk_total_mbs = (r_bps + w_bps) / (1024 * 1024)
+
+        cur_rx, cur_tx = read_net_bytes()
+        rx_mbps = max(0.0, (cur_rx - self.prev_net[0]) * 8.0 / dt / 1_000_000)
+        tx_mbps = max(0.0, (cur_tx - self.prev_net[1]) * 8.0 / dt / 1_000_000)
+        self.prev_net = (cur_rx, cur_tx)
+
+        procs, threads = read_all_processes(self.mem_mode, self._cmd_cache)
+
+        new_proc_ticks = {}
+        new_proc_io = {}
+        rows = []
+        q = self.search_text
+        for p in procs:
+            pid = p["pid"]
+            new_proc_ticks[pid] = p["cpu_ticks"]
+            prev_t = self.prev_proc_ticks.get(pid)
+            p_cpu = ((p["cpu_ticks"] - prev_t) / d_total * 100.0) if (prev_t is not None and p["cpu_ticks"] >= prev_t) else 0.0
+            p_cpu = max(0.0, min(100.0, p_cpu))
+
+            disk_bps = 0.0
+            if p["io_bytes"] >= 0:
+                new_proc_io[pid] = p["io_bytes"]
+                prev_io = self.prev_proc_io.get(pid)
+                if prev_io is not None and p["io_bytes"] >= prev_io:
+                    disk_bps = (p["io_bytes"] - prev_io) / dt
+
+            if q:
+                if q not in p["name"].lower() and q not in p["cmdline"].lower() and q not in str(pid):
+                    continue
+
+            mem_mb = p["mem_bytes"] / (1024 * 1024)
+            cpu_bg = "#3D2B1F" if p_cpu >= 25.0 else ("#223548" if p_cpu >= 5.0 else None)
+            mem_bg = "#3D2B1F" if mem_mb >= 500.0 else ("#223548" if mem_mb >= 100.0 else None)
+
+            rows.append((
+                pid,
+                p["name"],
+                p["state"],
+                f"{p_cpu:.1f}%",
+                p_cpu,
+                fmt_bytes(p["mem_bytes"], "MB"),
+                p["mem_bytes"],
+                f"{disk_bps / (1024 * 1024):.1f} MB/s",
+                disk_bps,
+                p["user"],
+                p["cmdline"],
+                cpu_bg,
+                mem_bg,
+            ))
+
+        self.prev_proc_ticks = new_proc_ticks
+        self.prev_proc_io = new_proc_io
+
+        # Sort in Python in <0.2ms (avoids GTK TreeModelSort overhead!)
+        idx = self.sort_col_idx
+        if idx in (1, 2, 9):
+            rows.sort(key=lambda r: (r[idx] or "").lower(), reverse=self.sort_desc)
+        else:
+            rows.sort(key=lambda r: r[idx], reverse=self.sort_desc)
+
+        uptime_str = "—"
+        try:
+            up_sec = int(float(Path("/proc/uptime").read_text().split()[0]))
+            h, rem = divmod(up_sec, 3600)
+            m, s = divmod(rem, 60)
+            uptime_str = f"{h:02d}:{m:02d}:{s:02d}"
+        except OSError:
+            pass
+
+        return {
+            "cpu_pct": cpu_pct,
+            "mem": mem,
+            "r_bps": r_bps,
+            "w_bps": w_bps,
+            "disk_total_mbs": disk_total_mbs,
+            "rx_mbps": rx_mbps,
+            "tx_mbps": tx_mbps,
+            "total_procs": len(procs),
+            "threads": threads,
+            "uptime": uptime_str,
+            "rows": rows,
+        }
+
+    def _apply_snapshot(self, snap):
+        if self._stop_event.is_set():
+            return False
+
+        cpu_pct = snap["cpu_pct"]
+        mem = snap["mem"]
+        disk_total_mbs = snap["disk_total_mbs"]
+        rx_mbps = snap["rx_mbps"]
+        tx_mbps = snap["tx_mbps"]
+        rows = snap["rows"]
+
+        on_perf = (self.current_page == "performance")
+        self.cpu_graph.push(cpu_pct, redraw=on_perf and self.selected_perf == "cpu")
+        self.mem_graph.push(mem["pct"], redraw=on_perf and self.selected_perf == "memory")
+        self.disk_graph.push(min(100.0, disk_total_mbs * 2.0), redraw=on_perf and self.selected_perf == "disk")
+        self.net_graph.push(min(100.0, (rx_mbps + tx_mbps) * 2.0), redraw=on_perf and self.selected_perf == "network")
+
+        if on_perf:
+            self.perf_tile_sub["cpu"].set_text(f"{cpu_pct:.0f}%")
+            self.perf_tile_sub["memory"].set_text(
+                f"{fmt_bytes(mem['used'], 'GB')} / {fmt_bytes(mem['total'], 'GB')} ({mem['pct']:.0f}%)"
+            )
+            self.perf_tile_sub["disk"].set_text(f"{disk_total_mbs:.1f} MB/s")
+            self.perf_tile_sub["network"].set_text(f"{rx_mbps + tx_mbps:.1f} Mbps")
+
+            self.cpu_stats["utilization"].set_text(f"{cpu_pct:.1f}%")
+            self.cpu_stats["processes"].set_text(str(snap["total_procs"]))
+            self.cpu_stats["threads"].set_text(str(snap["threads"]))
+            self.cpu_stats["uptime"].set_text(snap["uptime"])
+
+            self.mem_stats["in_use"].set_text(f"{fmt_bytes(mem['used'], 'GB')} ({mem['pct']:.0f}%)")
+            self.mem_stats["available"].set_text(fmt_bytes(mem["available"], "GB"))
+            self.mem_stats["cached"].set_text(fmt_bytes(mem["cached"], "GB"))
+            self.mem_stats["swap"].set_text(
+                f"{fmt_bytes(mem['swap_used'], 'GB')} / {fmt_bytes(mem['swap_total'], 'GB')}"
+            )
+
+            self.disk_stats["read"].set_text(f"{snap['r_bps'] / (1024 * 1024):.1f} MB/s")
+            self.disk_stats["write"].set_text(f"{snap['w_bps'] / (1024 * 1024):.1f} MB/s")
+            self.net_stats["recv"].set_text(f"{rx_mbps:.1f} Mbps")
+            self.net_stats["send"].set_text(f"{tx_mbps:.1f} Mbps")
+
+        if self.current_page == "processes":
+            self.sum_cpu_lbl.set_markup(f"<b>CPU: {cpu_pct:.0f}%</b>")
+            self.sum_mem_lbl.set_markup(
+                f"<b>Memory: {mem['pct']:.0f}% ({fmt_bytes(mem['used'], 'GB')} / {fmt_bytes(mem['total'], 'GB')})</b>"
+            )
+            self.sum_disk_lbl.set_markup(f"<b>Disk: {disk_total_mbs:.1f} MB/s</b>")
+            self.sum_net_lbl.set_markup(f"<b>Network: {rx_mbps + tx_mbps:.1f} Mbps</b>")
+
+            vadj = self.proc_sw.get_vadjustment()
+            scroll_y = vadj.get_value()
+            target_pid = self.selected_pid
+
+            # Detach model -> single-pass bulk update -> reattach (zero per-row GTK signals!)
+            self.tree.set_model(None)
+            self.proc_store.clear()
+            sel_path = None
+            for idx, r in enumerate(rows):
+                self.proc_store.append(list(r))
+                if target_pid is not None and r[0] == target_pid:
+                    sel_path = Gtk.TreePath.new_from_indices([idx])
+            self.tree.set_model(self.proc_store)
+
+            if sel_path is not None:
+                self.tree.get_selection().select_path(sel_path)
+            vadj.set_value(scroll_y)
+
+        return False
+
+
+def main():
+    app = VirtualOSTaskManager()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

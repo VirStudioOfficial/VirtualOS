@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Settings
+GenericName=Settings
+Comment=Configure Virtual OS appearance, system, network, and devices
+Exec=virtualos-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=settings;control;panel;theme;dark;wallpaper;display;network;about;
+StartupNotify=true
+StartupWMClass=org.virtualos.Settings

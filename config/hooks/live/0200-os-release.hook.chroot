@@ -1,0 +1,6 @@
+#!/bin/sh
+# Install Virtual OS os-release as the real /usr/lib/os-release (diverted so base-files upgrades don't revert it)
+set -e
+dpkg-divert --local --rename --divert /usr/lib/os-release.debian --add /usr/lib/os-release
+cp /usr/share/virtualos/os-release /usr/lib/os-release
+ln -sf ../usr/lib/os-release /etc/os-release

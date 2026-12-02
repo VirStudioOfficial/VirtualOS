@@ -1,0 +1,4 @@
+# Virtual OS compressed RAM swap configuration (tuned for 4GB RAM + HDD)
+ALGO=zstd
+PERCENT=50
+PRIORITY=100

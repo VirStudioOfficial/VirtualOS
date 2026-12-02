@@ -1,0 +1,12 @@
+vlc
+libreoffice-writer
+libreoffice-calc
+libreoffice-impress
+libreoffice-gtk3
+firmware-linux
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-misc-nonfree
+intel-microcode
+amd64-microcode

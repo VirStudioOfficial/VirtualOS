@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Task Manager
+GenericName=Task Manager
+Comment=View running processes, accurate memory, CPU, disk, and network performance
+Exec=virtualos-taskmanager
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;GTK;
+Keywords=task;manager;processes;cpu;ram;memory;performance;monitor;
+StartupNotify=true
+StartupWMClass=virtualos-taskmanager

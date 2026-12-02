@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Virtual OS Compositor (Picom)
+Exec=/usr/local/bin/virtualos-picom
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true

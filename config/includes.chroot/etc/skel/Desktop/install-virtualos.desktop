@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Virtual OS
+Comment=Install Virtual OS on this computer
+Exec=sudo -E calamares
+Icon=/usr/share/pixmaps/virtualos-logo.png
+Terminal=false

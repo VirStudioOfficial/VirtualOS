@@ -1,0 +1,10 @@
+#!/bin/sh
+# Applies the theme at login, then re-applies every 5 minutes ONLY in "auto" mode,
+# so manual theme changes in light/dark mode are not overridden.
+CFG="$HOME/.config/virtualos/theme-mode"
+sleep 3
+/usr/local/bin/virtualos-theme
+while true; do
+    sleep 300
+    [ "$(cat "$CFG" 2>/dev/null)" = "auto" ] && /usr/local/bin/virtualos-theme
+done

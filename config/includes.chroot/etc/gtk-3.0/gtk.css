@@ -1,0 +1,265 @@
+@define-color theme_selected_bg_color #4CC2FF;
+@define-color theme_selected_fg_color #0B0E14;
+@define-color accent_bg_color #4CC2FF;
+@define-color accent_color #4CC2FF;
+
+/* Deeper dark mode surfaces (overrides Arc-Dark's washed-out #383C4A / #404552) */
+@define-color theme_bg_color #141821;
+@define-color theme_base_color #1B202C;
+@define-color theme_fg_color #E8ECF4;
+@define-color theme_text_color #E8ECF4;
+@define-color insensitive_bg_color #11141C;
+@define-color insensitive_fg_color #7C8496;
+@define-color borders rgba(255, 255, 255, 0.09);
+
+window.background,
+dialog.background,
+messagedialog.background {
+  background-color: #141821;
+  color: #E8ECF4;
+}
+
+/* ===== System-Wide Dark Accent & Control Overrides ===== */
+switch:checked {
+  background-color: @accent_bg_color;
+  background-image: linear-gradient(180deg, shade(@accent_bg_color, 1.08) 0%, shade(@accent_bg_color, 0.88) 100%);
+  border-color: shade(@accent_bg_color, 0.85);
+}
+switch:checked slider {
+  background-color: #0B0E14;
+}
+
+check:checked,
+radio:checked {
+  background-color: @accent_bg_color;
+  background-image: linear-gradient(180deg, shade(@accent_bg_color, 1.08) 0%, shade(@accent_bg_color, 0.88) 100%);
+  border-color: shade(@accent_bg_color, 0.85);
+  color: #0B0E14;
+}
+
+progressbar progress,
+levelbar block.filled,
+scale highlight {
+  background-color: @accent_bg_color;
+  background-image: linear-gradient(90deg, shade(@accent_bg_color, 0.88) 0%, shade(@accent_bg_color, 1.10) 100%);
+  border-color: @accent_bg_color;
+}
+
+entry,
+textview,
+spinbutton {
+  background-color: #10131B;
+  border-color: rgba(255, 255, 255, 0.10);
+  color: #E8ECF4;
+}
+entry:focus,
+textview:focus,
+spinbutton:focus {
+  border-color: @accent_bg_color;
+  box-shadow: 0 0 0 1px alpha(@accent_bg_color, 0.45);
+}
+
+button {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 100%);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+button:hover {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.05) 100%);
+  border-color: alpha(@accent_bg_color, 0.35);
+}
+button image {
+  -gtk-icon-shadow: 0 1px 3px rgba(0, 0, 0, 0.50);
+}
+
+button.suggested-action {
+  background-color: @accent_bg_color;
+  background-image: linear-gradient(180deg, shade(@accent_bg_color, 1.08) 0%, shade(@accent_bg_color, 0.86) 100%);
+  border-color: shade(@accent_bg_color, 0.80);
+  color: #0B0E14;
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+button.suggested-action:hover {
+  background-image: linear-gradient(180deg, shade(@accent_bg_color, 1.15) 0%, shade(@accent_bg_color, 0.94) 100%);
+}
+
+row:selected,
+treeview.view:selected,
+iconview.view:selected,
+flowboxchild:selected,
+.view:selected {
+  background-color: alpha(@accent_bg_color, 0.22);
+  background-image: linear-gradient(90deg, alpha(@accent_bg_color, 0.26) 0%, alpha(@accent_bg_color, 0.14) 100%);
+  color: #FFFFFF;
+}
+
+notebook > header > tabs > tab:checked {
+  box-shadow: inset 0 -2px 0 0 @accent_bg_color;
+}
+
+scrollbar slider:hover,
+scrollbar slider:active {
+  background-color: alpha(@accent_bg_color, 0.70);
+}
+
+/* Subtle dark gradient for window headerbars */
+headerbar,
+.titlebar {
+  background-color: #10131B;
+  background-image: linear-gradient(180deg, rgba(24, 28, 38, 0.98) 0%, rgba(14, 17, 24, 0.99) 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* ===== Modern Rounded Menus & Popovers ===== */
+menu, .menu, .popup, popover {
+  border-radius: 12px;
+  padding: 6px;
+  background-color: rgba(15, 18, 26, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+menuitem {
+  border-radius: 8px;
+  padding: 7px 14px;
+  margin: 2px 0;
+}
+menuitem:hover {
+  background-color: alpha(@accent_bg_color, 0.20);
+  background-image: linear-gradient(90deg, alpha(@accent_bg_color, 0.26) 0%, alpha(@accent_bg_color, 0.12) 100%);
+}
+separator { margin: 4px 0; }
+
+/* ===== Modern Sleek Taskbar (Darker + Gradient + Icon Shadows) =====
+   (Target XfcePanelWindow / .xfce4-panel.background so child plugins don't draw broken borders) */
+XfcePanelWindow,
+.xfce4-panel.background {
+  background-color: #0E1118;
+  background-image: linear-gradient(180deg, rgba(20, 24, 34, 0.96) 0%, rgba(10, 12, 18, 0.99) 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.xfce4-panel button {
+  border-radius: 10px;
+  border: 1px solid transparent;
+  box-shadow: none;
+  background-image: none;
+  background-color: transparent;
+  padding: 5px 9px;
+  margin: 4px 2px;
+  min-width: 0;
+  transition: background-color 150ms ease,
+              background-image 150ms ease,
+              border-color 150ms ease,
+              box-shadow 150ms ease;
+}
+.xfce4-panel button image,
+#docklike-plugin button image {
+  -gtk-icon-shadow: 0 2px 6px rgba(0, 0, 0, 0.70);
+}
+.xfce4-panel button:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 100%);
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+.xfce4-panel button:active,
+.xfce4-panel button:checked {
+  background-color: alpha(@accent_bg_color, 0.18);
+  background-image: linear-gradient(180deg, alpha(@accent_bg_color, 0.24) 0%, alpha(@accent_bg_color, 0.10) 100%);
+  border-color: alpha(@accent_bg_color, 0.35);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+/* Search box: sleek dark pill with subtle gradient and depth */
+#whiskermenu-14 button {
+  background-color: rgba(255, 255, 255, 0.06);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.03) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  padding: 4px 22px 4px 12px;
+  min-width: 190px;
+  margin: 7px 4px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+#whiskermenu-14 button:hover {
+  background-color: rgba(255, 255, 255, 0.11);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.06) 100%);
+  border-color: alpha(@accent_bg_color, 0.40);
+}
+#whiskermenu-14 button:active {
+  background-color: rgba(255, 255, 255, 0.15);
+}
+
+/* Show desktop hot zone */
+#showdesktop-15 button {
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+}
+#showdesktop-15 button > * { opacity: 0; }
+#showdesktop-15 button:hover { background-color: rgba(255, 255, 255, 0.12); }
+
+/* System tray area */
+#systray-10 button, #xkb-13 button, #pulseaudio-11 button {
+  padding: 4px 7px;
+  margin: 4px 1px;
+  border-radius: 8px;
+}
+#clock-12 button {
+  padding: 2px 10px;
+  margin: 4px 2px;
+  border-radius: 8px;
+}
+
+/* ===== Modern Thunar File Manager ===== */
+.thunar toolbar {
+  padding: 6px 10px;
+  border-bottom: 1px solid alpha(@theme_fg_color, 0.08);
+}
+.thunar toolbar button {
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.thunar .path-bar button {
+  border-radius: 8px;
+  padding: 4px 10px;
+  margin: 0 2px;
+}
+.thunar .sidebar {
+  padding: 6px;
+}
+.thunar .sidebar treeview.view {
+  padding: 4px 8px;
+}
+.thunar .standard-view iconview,
+.thunar .standard-view treeview {
+  border-radius: 8px;
+}
+.thunar statusbar {
+  padding: 4px 12px;
+  border-top: 1px solid alpha(@theme_fg_color, 0.08);
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+/* ===== Modern Docklike Window Previews ===== */
+#docklike-plugin .menu {
+  border-radius: 14px;
+  padding: 6px;
+  background-color: rgba(14, 17, 24, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+#docklike-plugin .menu > * {
+  border-radius: 10px;
+  padding: 4px;
+}
+
+/* ===== Smooth UI Micro-Animations ===== */
+button, menuitem, .view row {
+  transition: background-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+              border-color 160ms ease,
+              opacity 160ms ease;
+}

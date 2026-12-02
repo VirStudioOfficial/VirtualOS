@@ -1,0 +1,17 @@
+#!/bin/sh
+# Sets the Virtual OS wallpaper on all monitors and workspaces.
+IMG="/usr/share/backgrounds/virtualos/default.svg"
+sleep 0.3
+for p in $(xfconf-query -c xfce4-desktop -l | grep '/last-image$'); do
+    xfconf-query -c xfce4-desktop -p "$p" -s "$IMG"
+done
+for p in $(xfconf-query -c xfce4-desktop -l | grep '/image-style$'); do
+    xfconf-query -c xfce4-desktop -p "$p" -s 5
+done
+# Fallback: create the property if Xfce had none yet
+for m in $(xfrandr 2>/dev/null; xrandr 2>/dev/null | awk '/ connected/{print $1}'); do
+    xfconf-query -c xfce4-desktop -p "/backdrop/screen0/monitor$m/workspace0/last-image" -n -t string -s "$IMG" 2>/dev/null
+done
+xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -n -t string -s "$IMG" 2>/dev/null
+xfdesktop --reload 2>/dev/null
+grep -l '^Name=Install Debian' "$HOME"/Desktop/*.desktop 2>/dev/null | xargs -r rm -f

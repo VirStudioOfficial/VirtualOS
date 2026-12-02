@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Software
+Exec=gnome-software
+Icon=virtualos-store
+Terminal=false
+Categories=Utility;

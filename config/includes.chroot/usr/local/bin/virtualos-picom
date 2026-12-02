@@ -1,0 +1,26 @@
+#!/bin/sh
+# Compositor selection:
+#  - VM: light xfwm4 compositing
+#  - weak machine (RAM < 5 GB or Celeron/Pentium/Atom/Nxxxx/Jxxxx): NO compositing (fastest)
+#  - otherwise: picom
+# Override with:  virtualos-perf lite | full | auto
+pkill -x picom 2>/dev/null
+if systemd-detect-virt -q 2>/dev/null && [ "${VIRTUALOS_FORCE_PICOM:-0}" != "1" ]; then
+    xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s true 2>/dev/null
+    [ "$(cat "$HOME/.config/virtualos/perf-mode" 2>/dev/null)" = "lite" ] && \
+        xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null
+    exit 0
+fi
+MEM=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null)
+CPU=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null)
+LITE=0
+[ "${MEM:-99999999}" -lt 5000000 ] && LITE=1
+echo "$CPU" | grep -Eqi 'celeron|pentium|atom' && LITE=1
+echo "$CPU" | grep -Eq '(^|[^A-Za-z0-9])[NJ][0-9]{4}([^0-9]|$)' && LITE=1
+case "$(cat "$HOME/.config/virtualos/perf-mode" 2>/dev/null)" in lite) LITE=1;; full) LITE=0;; esac
+if [ "$LITE" = 1 ]; then
+    xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null
+    exit 0
+fi
+xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null
+picom --backend glx -b 2>/dev/null || picom --backend xrender -b

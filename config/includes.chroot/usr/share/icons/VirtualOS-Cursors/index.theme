@@ -1,0 +1,4 @@
+[Icon Theme]
+Name=VirtualOS-Cursors
+Comment=Modern Windows 11-style animated cursor theme for Virtual OS
+Inherits=Adwaita

@@ -1,0 +1,1 @@
+EARLYOOM_ARGS="-r 3600 --avoid (^|/)(Xorg|xfwm4|xfce4-panel|xfce4-session|lightdm|picom)$ --prefer (^|/)(firefox-esr|firefox|soffice.bin)$"

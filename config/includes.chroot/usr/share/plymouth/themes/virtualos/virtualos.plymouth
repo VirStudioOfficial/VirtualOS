@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Virtual OS
+Description=Windows 11-style boot splash for Virtual OS
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/virtualos
+ScriptFile=/usr/share/plymouth/themes/virtualos/virtualos.script

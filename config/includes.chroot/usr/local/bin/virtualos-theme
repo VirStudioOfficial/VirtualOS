@@ -1,0 +1,25 @@
+#!/bin/sh
+# Usage: virtualos-theme light|dark|auto   (no argument = apply current mode)
+CFG="$HOME/.config/virtualos/theme-mode"
+mkdir -p "$(dirname "$CFG")"
+[ -n "$1" ] && echo "$1" > "$CFG"
+MODE=$(cat "$CFG" 2>/dev/null || echo light)
+if [ "$MODE" = "auto" ]; then
+    H=$(date +%H)
+    if [ "$H" -ge 7 ] && [ "$H" -lt 19 ]; then MODE=light; else MODE=dark; fi
+fi
+if [ "$MODE" = "dark" ]; then
+    T="Arc-Dark"
+    I="breeze-dark"
+    W="Arc-Dark"
+    P="true"
+else
+    T="Arc"
+    I="breeze"
+    W="Arc"
+    P="false"
+fi
+xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s "$T" 2>/dev/null
+xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s "$I" 2>/dev/null
+xfconf-query -c xfwm4 -p /general/theme -n -t string -s "$W" 2>/dev/null
+xfconf-query -c xfce4-panel -p /panels/dark-mode -n -t bool -s "$P" 2>/dev/null

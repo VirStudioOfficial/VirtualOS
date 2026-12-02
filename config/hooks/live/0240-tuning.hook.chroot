@@ -1,0 +1,6 @@
+#!/bin/sh
+# Enable zram compressed swap, earlyoom freeze protection, and SSD weekly TRIM
+systemctl enable fstrim.timer 2>/dev/null || true
+systemctl enable zramswap.service 2>/dev/null || true
+systemctl enable earlyoom.service 2>/dev/null || true
+exit 0

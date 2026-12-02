@@ -1,0 +1,36 @@
+Window.SetBackgroundTopColor(0.059, 0.078, 0.114);
+Window.SetBackgroundBottomColor(0.059, 0.078, 0.114);
+
+logo.image = Image("logo.png");
+logo.sprite = Sprite(logo.image);
+logo.sprite.SetX(Window.GetWidth() / 2 - logo.image.GetWidth() / 2);
+logo.sprite.SetY(Window.GetHeight() / 2 - logo.image.GetHeight() / 2 - 48);
+
+for (i = 0; i < 24; i++) {
+    if (i < 10)
+        fname = "spinner-0" + i + ".png";
+    else
+        fname = "spinner-" + i + ".png";
+    spinner_images[i] = Image(fname);
+}
+
+spinner.sprite = Sprite();
+spinner.sprite.SetX(Window.GetWidth() / 2 - spinner_images[0].GetWidth() / 2);
+spinner.sprite.SetY(Window.GetHeight() / 2 + logo.image.GetHeight() / 2 - 12);
+
+progress = 0;
+fun refresh_callback() {
+    frame = Math.Int(progress / 2) % 24;
+    spinner.sprite.SetImage(spinner_images[frame]);
+    progress++;
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+msg_sprite = Sprite();
+fun message_callback(text) {
+    my_image = Image.Text(text, 0.85, 0.90, 0.96);
+    msg_sprite.SetImage(my_image);
+    msg_sprite.SetX(Window.GetWidth() / 2 - my_image.GetWidth() / 2);
+    msg_sprite.SetY(Window.GetHeight() * 0.82);
+}
+Plymouth.SetMessageFunction(message_callback);

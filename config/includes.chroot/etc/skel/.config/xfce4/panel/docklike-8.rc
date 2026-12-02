@@ -1,0 +1,9 @@
+[user]
+pinned=/usr/share/applications/firefox-esr.desktop;/usr/share/applications/thunar.desktop;/usr/share/applications/xfce4-terminal.desktop;/usr/share/applications/org.gnome.Software.desktop;/usr/share/applications/org.virtualos.Settings.desktop;
+indicatorStyle=0
+indicatorColor=#4CC2FF
+inactiveIndicatorColor=#888888
+indicatorOrientation=0
+showPreviews=false
+onlyDisplayScreen=false
+onlyDisplayVisible=false

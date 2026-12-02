@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Virtual OS Super key
+Exec=sh -c "xcape -e 'Super_L=Control_L|Shift_L|F12'"
+OnlyShowIn=XFCE;

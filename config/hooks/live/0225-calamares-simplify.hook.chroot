@@ -1,0 +1,80 @@
+#!/bin/sh
+# Best-effort: make the Calamares installer less crowded. Never fails the build.
+# Every edited file is YAML-checked and restored from backup if the edit broke it.
+D=/etc/calamares/modules
+[ -d "$D" ] || D=/usr/share/calamares/modules
+[ -d "$D" ] || { echo "calamares modules dir not found, skipping"; exit 0; }
+
+# put FILE KEY VALUE : replace a top-level key (and its list items) with "KEY: VALUE"
+put() {
+    f="$1"; k="$2"; v="$3"
+    [ -f "$f" ] || return 0
+    awk -v k="$k" '
+        $0 ~ "^"k":" { skip=1; next }
+        skip && ($0 ~ /^[ \t]/ || $0 ~ /^-/) { next }
+        { skip=0; print }' "$f" > "$f.new" && mv "$f.new" "$f"
+    printf '%s: %s\n' "$k" "$v" >> "$f"
+}
+# check FILE : restore backup when the YAML no longer parses
+check() {
+    f="$1"; [ -f "$f.orig" ] || return 0
+    python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' "$f" 2>/dev/null \
+        || { echo "YAML problem in $f, restoring original"; cp "$f.orig" "$f"; }
+}
+for m in welcome partition users; do [ -f "$D/$m.conf" ] && cp "$D/$m.conf" "$D/$m.conf.orig"; done
+
+# Welcome page: no support/release-notes/donate buttons, no internet or power requirement
+cat > "$D/welcome.conf" << 'YML'
+---
+showSupportUrl: false
+showKnownIssuesUrl: false
+showReleaseNotesUrl: false
+showDonateUrl: false
+requirements:
+    requiredStorage: 10
+    requiredRam: 1.0
+    internetCheckUrl: ""
+    check:
+        - storage
+        - ram
+        - root
+    required:
+        - storage
+        - ram
+        - root
+YML
+check "$D/welcome.conf"
+
+# Partition page: erase disk, no encryption, no manual partitioning, no swap partition (zram is used instead)
+P="$D/partition.conf"
+put "$P" initialPartitioningChoice erase
+put "$P" allowManualPartitioning false
+put "$P" enableLuksAutomatedPartitioning false
+put "$P" userSwapChoices "[ none ]"
+put "$P" initialSwapChoice none
+check "$P"
+
+# Users page: do not nag about weak passwords
+U="$D/users.conf"
+put "$U" allowWeakPasswords true
+put "$U" allowWeakPasswordsDefault true
+check "$U"
+
+# Fewer questions: drop the "summary" page from the flow
+S=/etc/calamares/settings.conf
+if [ -f "$S" ]; then
+    cp "$S" "$S.orig"
+    sed -i -E '/^[[:space:]]*-[[:space:]]*summary[[:space:]]*$/d' "$S"
+    check "$S"
+fi
+
+# Location page opens already on Iran/Tehran and does not need internet to guess
+L="$D/locale.conf"
+if [ -f "$L" ]; then
+    cp "$L" "$L.orig"
+    put "$L" region '"Asia"'
+    put "$L" zone '"Tehran"'
+    put "$L" geoip '{ style: none }'
+    check "$L"
+fi
+exit 0
